@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3584e4"/>
+      <stop offset="100%" stop-color="#1c71d8"/>
+    </linearGradient>
+    <linearGradient id="sheet" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#edf2f7"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <!-- Back sheet -->
+  <rect x="24" y="24" width="52" height="66" rx="8" fill="#dbeafe" opacity="0.92" transform="rotate(-6 50 57)"/>
+  <line x1="34" y1="42" x2="62" y2="39" stroke="#62a0ea" stroke-width="4" stroke-linecap="round"/>
+  <line x1="35" y1="53" x2="58" y2="51" stroke="#99c1f1" stroke-width="4" stroke-linecap="round"/>
+  <!-- Front sheet -->
+  <rect x="50" y="34" width="54" height="70" rx="8" fill="url(#sheet)"/>
+  <rect x="58" y="45" width="38" height="10" rx="3" fill="#e01b24"/>
+  <line x1="58" y1="65" x2="94" y2="65" stroke="#9a9996" stroke-width="4" stroke-linecap="round"/>
+  <line x1="58" y1="76" x2="88" y2="76" stroke="#c0bfbc" stroke-width="4" stroke-linecap="round"/>
+  <line x1="58" y1="87" x2="82" y2="87" stroke="#c0bfbc" stroke-width="4" stroke-linecap="round"/>
+  <!-- Merge badge -->
+  <circle cx="48" cy="86" r="18" fill="#26a269" stroke="#ffffff" stroke-width="3"/>
+  <path d="M40 86h16M48 78v16" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+</svg>
