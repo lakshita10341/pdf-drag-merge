@@ -1,1 +1,5 @@
 __pycache__
+nautilus-build/
+nautilus-src/
+*.orig
+*.rej

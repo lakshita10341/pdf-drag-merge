@@ -1,0 +1,499 @@
+diff --git a/src/nautilus-dnd.h b/src/nautilus-dnd.h
+--- a/src/nautilus-dnd.h
++++ b/src/nautilus-dnd.h
+@@ -23,6 +23,9 @@
+ 
+ GdkDragAction      nautilus_dnd_get_preferred_action             (NautilusFile     *target_file,
+                                                                   GFile            *dropped);
++gboolean           nautilus_dnd_is_local_pdf_file                (NautilusFile     *file);
++gboolean           nautilus_dnd_can_merge_pdf_drop               (NautilusFile     *target_file,
++                                                                  const GSList     *source_file_list);
+ GdkPaintable *     get_paintable_for_drag_selection              (GList            *selection,
+                                                                   int               scale);
+ 
+diff --git a/src/nautilus-dnd.c b/src/nautilus-dnd.c
+--- a/src/nautilus-dnd.c
++++ b/src/nautilus-dnd.c
+@@ -8,6 +8,9 @@
+  * SPDX-License-Identifier: GPL-3.0-or-later
+  */
+ 
++#include <stdlib.h>
++#include <string.h>
++
+ #include <glib/gi18n.h>
+ 
+ #include "nautilus-directory.h"
+@@ -158,6 +161,341 @@
+     return 0;
+ }
+ 
++static gboolean
++has_pdf_extension (const char *path)
++{
++    size_t len;
++
++    if (path == NULL)
++    {
++        return FALSE;
++    }
++
++    len = strlen (path);
++    return len >= 4 && g_ascii_strcasecmp (path + len - 4, ".pdf") == 0;
++}
++
++static gboolean
++gfile_has_pdf_content_type (GFile *location)
++{
++    g_autoptr (GFileInfo) info = NULL;
++    const char *content_type = NULL;
++
++    info = g_file_query_info (location,
++                              G_FILE_ATTRIBUTE_STANDARD_TYPE ","
++                              G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,
++                              G_FILE_QUERY_INFO_NONE,
++                              NULL,
++                              NULL);
++    if (info == NULL)
++    {
++        return FALSE;
++    }
++
++    if (g_file_info_get_file_type (info) != G_FILE_TYPE_REGULAR)
++    {
++        return FALSE;
++    }
++
++    content_type = g_file_info_get_content_type (info);
++    return content_type != NULL &&
++           g_ascii_strcasecmp (content_type, "application/pdf") == 0;
++}
++
++static char *
++canonical_local_path (GFile *location)
++{
++    g_autofree char *path = NULL;
++    char *resolved = NULL;
++
++    if (location == NULL || !G_IS_FILE (location) || !g_file_is_native (location))
++    {
++        return NULL;
++    }
++
++    path = g_file_get_path (location);
++    if (path == NULL)
++    {
++        return NULL;
++    }
++
++    resolved = realpath (path, NULL);
++    if (resolved != NULL)
++    {
++        char *copy = g_strdup (resolved);
++        free (resolved);
++        return copy;
++    }
++
++    return g_canonicalize_filename (path, NULL);
++}
++
++gboolean
++nautilus_dnd_is_local_pdf_file (NautilusFile *file)
++{
++    g_autoptr (GFile) location = NULL;
++    g_autofree char *path = NULL;
++    const char *mime_type = NULL;
++
++    if (file == NULL || !NAUTILUS_IS_FILE (file))
++    {
++        return FALSE;
++    }
++
++    if (nautilus_file_is_directory (file) ||
++        nautilus_file_is_in_trash (file) ||
++        nautilus_file_is_remote (file))
++    {
++        return FALSE;
++    }
++
++    location = nautilus_file_get_location (file);
++    if (location == NULL || !g_file_is_native (location))
++    {
++        return FALSE;
++    }
++
++    path = g_file_get_path (location);
++    if (path == NULL)
++    {
++        return FALSE;
++    }
++
++    if (!nautilus_file_is_regular_file (file) &&
++        !g_file_test (path, G_FILE_TEST_IS_REGULAR))
++    {
++        return FALSE;
++    }
++
++    mime_type = nautilus_file_get_mime_type (file);
++    if (mime_type != NULL &&
++        (nautilus_file_is_mime_type (file, "application/pdf") ||
++         g_ascii_strcasecmp (mime_type, "application/pdf") == 0))
++    {
++        return TRUE;
++    }
++
++    if (has_pdf_extension (path))
++    {
++        return TRUE;
++    }
++
++    if (mime_type == NULL)
++    {
++        return gfile_has_pdf_content_type (location);
++    }
++
++    return FALSE;
++}
++
++static gboolean
++is_local_pdf_gfile (GFile *location)
++{
++    g_autofree char *path = NULL;
++    g_autoptr (NautilusFile) existing = NULL;
++
++    if (location == NULL || !G_IS_FILE (location) || !g_file_is_native (location))
++    {
++        return FALSE;
++    }
++
++    path = g_file_get_path (location);
++    if (path == NULL)
++    {
++        return FALSE;
++    }
++
++    existing = nautilus_file_get_existing (location);
++    if (existing != NULL)
++    {
++        return nautilus_dnd_is_local_pdf_file (existing);
++    }
++
++    if (!g_file_test (path, G_FILE_TEST_IS_REGULAR))
++    {
++        return FALSE;
++    }
++
++    if (has_pdf_extension (path))
++    {
++        return TRUE;
++    }
++
++    return gfile_has_pdf_content_type (location);
++}
++
++static GPtrArray *
++collect_pdf_merge_sources (GFile        *target_location,
++                           const GSList *source_file_list)
++{
++    g_autofree char *target_path = NULL;
++    g_autoptr (GHashTable) seen = NULL;
++    g_autoptr (GPtrArray) sources = NULL;
++
++    if (target_location == NULL || source_file_list == NULL)
++    {
++        return NULL;
++    }
++
++    target_path = canonical_local_path (target_location);
++    if (target_path == NULL)
++    {
++        return NULL;
++    }
++
++    seen = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++    g_hash_table_add (seen, g_strdup (target_path));
++
++    sources = g_ptr_array_new_with_free_func (g_free);
++
++    for (const GSList *l = source_file_list; l != NULL; l = l->next)
++    {
++        GFile *source_file = l->data;
++        g_autofree char *source_path = NULL;
++
++        if (!is_local_pdf_gfile (source_file))
++        {
++            return NULL;
++        }
++
++        source_path = canonical_local_path (source_file);
++        if (source_path == NULL)
++        {
++            return NULL;
++        }
++
++        /* Skip self-drops and deduplicate repeated source paths. */
++        if (g_hash_table_contains (seen, source_path))
++        {
++            continue;
++        }
++
++        g_hash_table_add (seen, g_strdup (source_path));
++        g_ptr_array_add (sources, g_steal_pointer (&source_path));
++    }
++
++    if (sources->len == 0)
++    {
++        return NULL;
++    }
++
++    return g_steal_pointer (&sources);
++}
++
++gboolean
++nautilus_dnd_can_merge_pdf_drop (NautilusFile *target_file,
++                                 const GSList *source_file_list)
++{
++    g_autoptr (GFile) target_location = NULL;
++    g_autoptr (GPtrArray) sources = NULL;
++
++    if (!nautilus_dnd_is_local_pdf_file (target_file) || source_file_list == NULL)
++    {
++        return FALSE;
++    }
++
++    target_location = nautilus_file_get_location (target_file);
++    sources = collect_pdf_merge_sources (target_location, source_file_list);
++
++    return sources != NULL;
++}
++
++static char *
++resolve_pdf_drag_merge_helper (void)
++{
++    const char *home_dir = g_get_home_dir ();
++
++    if (home_dir != NULL)
++    {
++        g_autofree char *candidate = g_build_filename (home_dir,
++                                                       ".local",
++                                                       "bin",
++                                                       "pdf-drag-merge",
++                                                       NULL);
++        if (g_file_test (candidate, G_FILE_TEST_IS_REGULAR))
++        {
++            return g_steal_pointer (&candidate);
++        }
++    }
++
++    return g_find_program_in_path ("pdf-drag-merge");
++}
++
++static void
++on_pdf_merge_subprocess_finished (GObject      *source_object,
++                                  GAsyncResult *res,
++                                  gpointer      user_data)
++{
++    GSubprocess *subprocess = G_SUBPROCESS (source_object);
++    g_autoptr (GError) error = NULL;
++
++    if (!g_subprocess_wait_finish (subprocess, res, &error))
++    {
++        g_warning ("pdf-drag-merge wait failed: %s", error->message);
++    }
++    else if (!g_subprocess_get_successful (subprocess))
++    {
++        g_warning ("pdf-drag-merge exited with status %d",
++                   g_subprocess_get_exit_status (subprocess));
++    }
++}
++
++static gboolean
++perform_pdf_merge_drop (GFile        *target_location,
++                        const GSList *source_file_list)
++{
++    g_autofree char *target_path = NULL;
++    g_autofree char *helper_path = NULL;
++    g_autoptr (GPtrArray) sources = NULL;
++    g_autoptr (GPtrArray) argv = NULL;
++    g_autoptr (GSubprocess) subprocess = NULL;
++    g_autoptr (GError) error = NULL;
++
++    sources = collect_pdf_merge_sources (target_location, source_file_list);
++    if (sources == NULL)
++    {
++        return FALSE;
++    }
++
++    target_path = canonical_local_path (target_location);
++    if (target_path == NULL)
++    {
++        return FALSE;
++    }
++
++    helper_path = resolve_pdf_drag_merge_helper ();
++    if (helper_path == NULL)
++    {
++        g_warning ("pdf-drag-merge helper not found; ignoring PDF drag-merge drop");
++        return FALSE;
++    }
++
++    argv = g_ptr_array_new_with_free_func (g_free);
++    g_ptr_array_add (argv, g_strdup ("/usr/bin/python3"));
++    g_ptr_array_add (argv, g_steal_pointer (&helper_path));
++    g_ptr_array_add (argv, g_strdup ("--merge"));
++    g_ptr_array_add (argv, g_strdup ("--notify"));
++    g_ptr_array_add (argv, g_strdup ("--"));
++    g_ptr_array_add (argv, g_steal_pointer (&target_path));
++    for (guint i = 0; i < sources->len; i++)
++    {
++        g_ptr_array_add (argv, g_strdup (g_ptr_array_index (sources, i)));
++    }
++    g_ptr_array_add (argv, NULL);
++
++    subprocess = g_subprocess_newv ((const char * const *) argv->pdata,
++                                    G_SUBPROCESS_FLAGS_NONE,
++                                    &error);
++    if (subprocess == NULL)
++    {
++        g_warning ("Failed to launch pdf-drag-merge: %s", error->message);
++        return FALSE;
++    }
++
++    g_subprocess_wait_async (subprocess, NULL, on_pdf_merge_subprocess_finished, NULL);
++    return TRUE;
++}
++
+ GdkDragAction
+ nautilus_dnd_get_preferred_action (NautilusFile *target_file,
+                                    GFile        *dropped)
+@@ -178,6 +516,17 @@
+         return 0;
+     }
+ 
++    if (nautilus_dnd_is_local_pdf_file (target_file))
++    {
++        if (dropped == NULL)
++        {
++            return GDK_ACTION_COPY;
++        }
++
++        GSList single = { .data = dropped, .next = NULL };
++        return nautilus_dnd_can_merge_pdf_drop (target_file, &single) ? GDK_ACTION_COPY : 0;
++    }
++
+     /* First check target imperatives */
+     directory = nautilus_directory_get_for_file (target_file);
+ 
+@@ -239,6 +588,13 @@
+ {
+     g_autofree gchar *target_uri = g_file_get_uri (target_location);
+ 
++    if (target_location != NULL &&
++        G_VALUE_HOLDS (value, GDK_TYPE_FILE_LIST) &&
++        is_local_pdf_gfile (target_location))
++    {
++        return perform_pdf_merge_drop (target_location, g_value_get_boxed (value));
++    }
++
+     if (!gdk_drag_action_is_unique (action))
+     {
+         /* TODO: Implement */
+diff --git a/src/nautilus-list-base.c b/src/nautilus-list-base.c
+--- a/src/nautilus-list-base.c
++++ b/src/nautilus-list-base.c
+@@ -575,6 +575,24 @@
+ {
+     GdkDragAction action = 0;
+ 
++    if (nautilus_dnd_is_local_pdf_file (target_file))
++    {
++        if (value == NULL)
++        {
++            return GDK_ACTION_COPY;
++        }
++        else if (G_VALUE_HOLDS (value, GDK_TYPE_FILE_LIST))
++        {
++            const GSList *source_file_list = g_value_get_boxed (value);
++            return nautilus_dnd_can_merge_pdf_drop (target_file, source_file_list) ?
++                   GDK_ACTION_COPY : 0;
++        }
++        else
++        {
++            return 0;
++        }
++    }
++
+     if (value == NULL)
+     {
+         action = nautilus_dnd_get_preferred_action (target_file, NULL);
+@@ -634,7 +652,9 @@
+ 
+     dest_file = nautilus_file_ref (nautilus_view_item_get_file (item));
+ 
+-    if (!nautilus_file_is_archive (dest_file) && !nautilus_file_is_directory (dest_file))
++    if (!nautilus_file_is_archive (dest_file) &&
++        !nautilus_file_is_directory (dest_file) &&
++        !nautilus_dnd_is_local_pdf_file (dest_file))
+     {
+         gtk_drop_target_reject (target);
+         return 0;
+@@ -667,6 +687,7 @@
+     NautilusListBasePrivate *priv = nautilus_list_base_get_instance_private (self);
+     const GValue *value;
+     g_autoptr (NautilusViewItem) item = NULL;
++    NautilusFile *dest_file;
+ 
+     value = gtk_drop_target_get_value (target);
+     if (value == NULL)
+@@ -677,7 +698,14 @@
+     item = nautilus_view_cell_get_item (cell);
+     g_return_if_fail (NAUTILUS_IS_VIEW_ITEM (item));
+ 
+-    priv->drag_item_action = get_preferred_action (nautilus_view_item_get_file (item), value);
++    dest_file = nautilus_view_item_get_file (item);
++    priv->drag_item_action = get_preferred_action (dest_file, value);
++    if (nautilus_dnd_is_local_pdf_file (dest_file) &&
++        priv->drag_item_action == 0)
++    {
++        nautilus_view_item_set_drag_accept (item, FALSE);
++        gtk_drop_target_reject (target);
++    }
+ }
+ 
+ static GdkDragAction
+@@ -729,8 +757,9 @@
+ 
+     NautilusListBasePrivate *priv = nautilus_list_base_get_instance_private (self);
+     g_autoptr (NautilusViewItem) item = nautilus_view_cell_get_item (cell);
++    NautilusFile *dest_file = nautilus_view_item_get_file (item);
+     GdkDragAction actions;
+-    g_autoptr (GFile) target_location = nautilus_file_get_location (nautilus_view_item_get_file (item));
++    g_autoptr (GFile) target_location = nautilus_file_get_location (dest_file);
+     gboolean accepted = FALSE;
+ 
+     if (priv->dnd_disabled)
+@@ -738,6 +767,24 @@
+         return FALSE;
+     }
+ 
++    if (nautilus_dnd_is_local_pdf_file (dest_file))
++    {
++        g_clear_handle_id (&priv->hover_timer_id, g_source_remove);
++
++        if (!G_VALUE_HOLDS (value, GDK_TYPE_FILE_LIST) ||
++            !nautilus_dnd_can_merge_pdf_drop (dest_file, g_value_get_boxed (value)))
++        {
++            nautilus_view_item_set_drag_accept (item, FALSE);
++            return FALSE;
++        }
++
++        actions = GDK_ACTION_COPY;
++        g_signal_emit (self, signals[PERFORM_DROP], 0,
++                       value, actions, target_location,
++                       &accepted);
++        return accepted;
++    }
++
+     actions = gdk_drop_get_actions (gtk_drop_target_get_current_drop (target));
+ 
+     #ifdef GDK_WINDOWING_X11
